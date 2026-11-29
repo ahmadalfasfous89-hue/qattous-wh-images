@@ -21,8 +21,14 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 BASE = Path(__file__).resolve().parent
-SRC = BASE / "images"
+# Photo folders, highest priority first. A main photo (<item>.webp) comes from the first folder that has it;
+# colour photos (<item>-<cc>.webp) come from whichever folder has them.
+SOURCES = [
+    Path(r"C:\Users\AhmadAlFasfous\OneDrive - Qattous Group\Desktop\Automations\Image All Years\ALL Years Images - Compressed 2000px"),
+    BASE / "images",
+]
 OUT = BASE / "images_web"
+MANIFEST = OUT / "sources.json"   # output name -> source file it was made from (so a new source replaces it)
 MAX_SIDE = 600
 QUALITY = 72
 
@@ -80,21 +86,40 @@ def main():
     items, items_sorted = load_items()
     prefix_cache = {}
     index, jobs, unmatched = {}, [], []
-    for p in sorted(SRC.iterdir()):
-        if p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+    chosen = {}  # output name -> source path (first folder wins)
+    for src_dir in SOURCES:
+        if not src_dir.exists():
+            print(f"[skip] folder not found: {src_dir}", flush=True)
             continue
-        t = target_name(p.stem, items, items_sorted, prefix_cache)
-        if not t:
-            unmatched.append(p.name)
-            continue
-        item, colour = t
-        name = item + (f"-{colour}" if colour else "")
+        for p in sorted(src_dir.iterdir()):
+            if p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+                continue
+            t = target_name(p.stem, items, items_sorted, prefix_cache)
+            if not t:
+                unmatched.append(str(p))
+                continue
+            item, colour = t
+            name = item + (f"-{colour}" if colour else "")
+            if name in chosen:
+                continue  # a higher-priority folder already provides this photo
+            chosen[name] = p
+            lst = index.setdefault(item, [])
+            if colour not in lst:
+                lst.append(colour)
+
+    prev = json.loads(MANIFEST.read_text(encoding="utf-8")) if MANIFEST.exists() else {}
+    for name, p in chosen.items():
         dst = OUT / f"{name}.webp"
-        lst = index.setdefault(item, [])
-        if colour not in lst:
-            lst.append(colour)
-        if not dst.exists() or dst.stat().st_mtime < p.stat().st_mtime:
+        if not dst.exists() or prev.get(name) != str(p) or dst.stat().st_mtime < p.stat().st_mtime:
             jobs.append((p, dst))
+    # Photos no longer in any folder are removed, so the site matches the folders exactly
+    removed = 0
+    for f in OUT.glob("*.webp"):
+        if f.stem not in chosen:
+            f.unlink()
+            removed += 1
+    MANIFEST.write_text(json.dumps({k: str(v) for k, v in chosen.items()}, ensure_ascii=False, indent=0), encoding="utf-8")
+    print(f"removed {removed} photos no longer in the folders", flush=True)
 
     print(f"{len(index)} items with photos, {sum(len(v) for v in index.values())} photos, "
           f"{len(jobs)} to convert, {len(unmatched)} not matched", flush=True)
